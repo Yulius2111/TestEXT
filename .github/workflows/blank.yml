@@ -1,71 +1,43 @@
-name: Extract zip and build APK
-
-# Upload a project .zip to the repo root: this workflow unzips it, builds the APK
-# and publishes it as an artifact and as a GitHub Release.
+name: Build HostExt
 on:
   push:
-    paths:
-      - '*.zip'
-      - '.github/workflows/extract-and-build.yml'
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
-  build:
+  apk:
     runs-on: ubuntu-latest
+    env:
+      CLOUDFLARED_VERSION: "2026.10.1"
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Find the newest zip
-        id: zip
-        run: |
-          ZIP=$(git log -1 --name-only --pretty=format: --diff-filter=AM -- '*.zip' | grep -m1 '\.zip$' || true)
-          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then ZIP=$(ls ./*.zip 2>/dev/null | head -n 1 || true); fi
-          if [ -z "$ZIP" ]; then echo "No .zip found in the repo"; exit 1; fi
-          echo "Using $ZIP"
-          echo "file=$ZIP" >> "$GITHUB_OUTPUT"
-
-      - name: Extract
-        run: |
-          rm -rf "$RUNNER_TEMP/proj" && mkdir -p "$RUNNER_TEMP/proj"
-          unzip -q -o "${{ steps.zip.outputs.file }}" -d "$RUNNER_TEMP/proj"
-          SETTINGS=$(find "$RUNNER_TEMP/proj" -maxdepth 3 \( -name settings.gradle.kts -o -name settings.gradle \) | head -n 1)
-          if [ -z "$SETTINGS" ]; then echo "settings.gradle not found in the zip"; exit 1; fi
-          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
-
+      - run: unzip -oq HostExt-project.zip
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
-
+          java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
-
-      - name: Accept Android licenses
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-
-      - name: Build debug APK
-        run: cd "$PROJECT_DIR" && gradle assembleDebug --no-daemon --stacktrace
-
-      - name: Collect APK
+          gradle-version: "8.7"
+      - continue-on-error: true
+        run: git clone --depth 1 --branch "$CLOUDFLARED_VERSION" https://github.com/cloudflare/cloudflared.git cf
+      - continue-on-error: true
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: cf/go.mod
+          cache: false
+      - name: Build cloudflared untuk Android arm64
+        continue-on-error: true
         run: |
-          mkdir -p dist
-          APK=$(find "$PROJECT_DIR" -path '*outputs/apk/debug/*.apk' | head -n 1)
-          if [ -z "$APK" ]; then echo "APK not found"; exit 1; fi
-          cp "$APK" dist/ExtStremio-debug.apk
-
+          OUT="$PWD/ExtStremio/app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$OUT"
+          cd cf
+          CGO_ENABLED=1 GOOS=android GOARCH=arm64 \
+          CC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" \
+          go build -trimpath -ldflags "-s -w -checklinkname=0 -X main.Version=$CLOUDFLARED_VERSION" \
+            -o "$OUT/libcloudflared.so" ./cmd/cloudflared
+      - run: gradle assembleDebug
+        working-directory: ExtStremio
       - uses: actions/upload-artifact@v4
         with:
-          name: ExtStremio-apk
-          path: dist/ExtStremio-debug.apk
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: build-${{ github.run_number }}
-          name: ExtStremio build ${{ github.run_number }}
-          files: dist/ExtStremio-debug.apk
+          name: HostExt-apk
+          path: ExtStremio/app/build/outputs/apk/debug/*.apk
